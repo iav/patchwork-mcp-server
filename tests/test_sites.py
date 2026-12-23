@@ -36,7 +36,7 @@ def two_sites(monkeypatch):
 
 
 def test_error_text_reaches_the_model():
-    with pytest.raises(ToolError, match="pass site"):
+    with pytest.raises(ToolError, match="pass project with a site"):
         asyncio.run(server.mcp.call_tool("get_patch", {"patch_id": 1}))
 
 
@@ -47,36 +47,47 @@ def test_default_sites_are_kernel_and_ozlabs(monkeypatch):
     assert sites["ozlabs"].api_root == "https://patchwork.ozlabs.org/api/1.2"
 
 
+@pytest.mark.parametrize(
+    ("project", "site", "name"),
+    [
+        ("b/uboot", "b", "uboot"),
+        ("b", "b", None),
+        ("b/", "b", None),
+        ("linux-pci", "a", "linux-pci"),
+        (None, "a", None),
+    ],
+)
+def test_project_names_site_and_project(project, site, name):
+    target = server._resolve(project)
+    assert (target.site, target.project) == (site, name)
+
+
+def test_unknown_site_raises():
+    with pytest.raises(ValueError, match="unknown site 'nope'"):
+        server.search_patches(project="nope/uboot")
+
+
 @respx.mock
-def test_search_merges_sites_newest_first():
-    a = respx.get(f"{A}/patches/").mock(return_value=Response(200, json=[patch(1, "linux-pci")]))
-    respx.get(f"{B}/patches/").mock(
+def test_search_asks_only_the_named_site():
+    b = respx.get(f"{B}/patches/").mock(
         return_value=Response(
-            200, json=[patch(2, "linux-pci", date="2026-12-12T00:00:00.123+11:00")]
+            200, json=[patch(2, "uboot", date="2026-12-12T00:00:00.123+11:00"), patch(3, "uboot")]
         )
     )
-    out = server.search_patches(project="linux-pci")
-    assert [(r["site"], r["id"]) for r in out] == [("b", 2), ("a", 1)]
-    assert out[0]["date"] == "2026-12-12T00:00:00Z"
-    assert a.calls.last.request.url.params["order"] == "-id"
+    out = server.search_patches(project="b/uboot")
+    assert [r["id"] for r in out] == [3, 2]
+    assert out[1]["project"] == "b/uboot"
+    assert out[1]["date"] == "2026-12-12T00:00:00Z"
+    asked = b.calls.last.request.url.params
+    assert (asked["project"], asked["order"]) == ("uboot", "-id")
 
 
 @respx.mock
-def test_project_of_one_site_is_not_an_error_on_the_other():
+def test_unknown_project_raises():
     respx.get(f"{A}/patches/").mock(return_value=Response(200, json=[]))
     respx.get(f"{A}/projects/uboot/").mock(return_value=Response(404, json={}))
-    respx.get(f"{B}/patches/").mock(return_value=Response(200, json=[patch(2, "uboot")]))
-    out = server.search_patches(project="uboot")
-    assert [r["site"] for r in out] == ["b"]
-
-
-@respx.mock
-def test_unknown_project_everywhere_raises():
-    for root in (A, B):
-        respx.get(f"{root}/patches/").mock(return_value=Response(200, json=[]))
-        respx.get(f"{root}/projects/typo/").mock(return_value=Response(404, json={}))
-    with pytest.raises(ValueError, match="no project 'typo'"):
-        server.search_patches(project="typo")
+    with pytest.raises(ValueError, match="no project 'uboot' on site 'a'"):
+        server.search_patches(project="uboot")
 
 
 @respx.mock
@@ -84,24 +95,15 @@ def test_misspelled_state_raises_instead_of_returning_nothing():
     respx.get(f"{A}/patches/").mock(return_value=Response(200, json=[]))
     respx.get(f"{A}/projects/linux-pci/").mock(return_value=Response(200, json={"id": 1}))
     with pytest.raises(ValueError, match="acepted"):
-        server.search_patches(project="linux-pci", state="acepted", site="a")
+        server.search_patches(project="a/linux-pci", state="acepted")
 
 
-@respx.mock
-def test_failed_site_is_reported_next_to_results():
-    respx.get(f"{A}/patches/").mock(return_value=Response(200, json=[patch(1, "linux-pci")]))
-    respx.get(f"{B}/patches/").mock(return_value=Response(502, text="Proxy Error"))
-    out = server.search_patches(project="linux-pci")
-    assert out[0]["id"] == 1
-    assert out[1]["site"] == "b"
-    assert "502" in out[1]["error"]
-
-
-def test_id_tools_require_site():
-    with pytest.raises(ValueError, match="pass site"):
-        server.get_patch(1)
-    with pytest.raises(ValueError, match="Unknown site"):
-        server.get_patch(1, site="nope")
+@pytest.mark.parametrize("project", [None, "uboot"])
+def test_ids_are_not_looked_up_on_a_guessed_site(project):
+    with pytest.raises(ValueError, match="ids differ between sites"):
+        server.get_patch(1, project=project)
+    with pytest.raises(ValueError, match="ids differ between sites"):
+        server.get_events(patch_id=1, project=project)
 
 
 @respx.mock
@@ -118,7 +120,7 @@ def test_get_series_reads_all_states_in_one_request():
             ],
         )
     )
-    s = server.get_series(70, site="a")
+    s = server.get_series(70, project="a")
     assert [(p["id"], p["state"]) for p in s["patches"]] == [(11, "new"), (12, "accepted")]
     assert states.call_count == 1
 
@@ -126,24 +128,22 @@ def test_get_series_reads_all_states_in_one_request():
 @respx.mock
 def test_email_is_also_searched_as_b4_relay_address():
     route = respx.get(f"{A}/patches/").mock(return_value=Response(200, json=[]))
-    server.search_patches(submitter="alice@x.org", site="a")
+    server.search_patches(submitter="alice@x.org")
     asked = [c.request.url.params["submitter"] for c in route.calls]
     assert asked == ["alice@x.org", "devnull+alice.x.org@kernel.org"]
 
 
+@pytest.mark.parametrize("who", [22, "22"])
 @respx.mock
-def test_numeric_submitter_ids_go_to_their_own_site():
-    a = respx.get(f"{A}/patches/").mock(return_value=Response(200, json=[]))
-    b = respx.get(f"{B}/patches/").mock(return_value=Response(200, json=[]))
-    server.search_patches(submitter="a:11,b:22")
-    assert a.calls.last.request.url.params["submitter"] == "11"
-    assert b.calls.last.request.url.params["submitter"] == "22"
+def test_numeric_submitter_id(who):
+    route = respx.get(f"{B}/patches/").mock(return_value=Response(200, json=[]))
+    server.search_patches(submitter=who, project="b")
+    assert [c.request.url.params["submitter"] for c in route.calls] == ["22"]
 
 
-@pytest.mark.parametrize("who", ["Alice", "11", "a:Alice"])
-def test_unsearchable_submitter_raises(who):
+def test_submitter_name_raises():
     with pytest.raises(ValueError, match="exact email"):
-        server.search_patches(submitter=who)
+        server.search_patches(submitter="Alice")
 
 
 @pytest.mark.parametrize(
@@ -169,17 +169,9 @@ def test_submissions_collects_states_of_all_copies():
             ],
         )
     )
-    respx.get(f"{B}/patches/").mock(
-        return_value=Response(200, json=[patch(9, "linux-pci", msgid="<m@x>")])
-    )
-    out = server.submissions("a:1,b:2")
-    assert out["errors"] == []
-    assert len(out["series"]) == 1
-    assert out["series"][0]["patches"][0]["states"] == {
-        "a/linux-pci": "accepted",
-        "a/linux-pm": "new",
-        "b/linux-pci": "new",
-    }
+    (series,) = server.submissions(1, project="a")
+    assert series["patches"][0]["states"] == {"a/linux-pci": "accepted", "a/linux-pm": "new"}
+    assert series["series_ids"] == {"a/linux-pci": 70, "a/linux-pm": 70}
 
 
 @respx.mock
@@ -201,7 +193,7 @@ def test_series_comments_cover_every_mail_of_the_series():
     root = "https://a.example/api"
     respx.get(f"{root}/covers/5/comments/").mock(return_value=reply("2026-12-02T00:00:00"))
     respx.get(f"{root}/patches/6/comments/").mock(return_value=reply("2026-12-01T00:00:00"))
-    out = server.get_comments("series", 70, site="a")
+    out = server.get_comments("series", 70, project="a")
     assert [c["on"] for c in out] == ["[1/1] a", "[0/1] demo"]
 
 
@@ -226,14 +218,14 @@ def test_events_keep_both_states():
             ],
         )
     )
-    (event,) = server.get_events(project="uboot", site="b")
+    (event,) = server.get_events(project="b/uboot")
     assert (event["previous_state"], event["current_state"]) == ("new", "accepted")
     assert event["date"] == "2026-12-23T19:59:10Z"
 
 
 def test_comment_events_are_refused_where_the_api_lacks_them():
     with pytest.raises(ValueError, match="no comment events"):
-        server.get_events(project="uboot", category="patch-comment-created", site="b")
+        server.get_events(project="b/uboot", category="patch-comment-created")
 
 
 @respx.mock
