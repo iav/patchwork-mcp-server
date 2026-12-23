@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import threading
 import time
 from typing import Any
@@ -11,14 +10,15 @@ GATEWAY_ERRORS = (0, 502, 503, 504)
 MIN_PAGE = 5
 
 
-def without_userinfo(url: str) -> str:
-    """Drop 'user:password@' from a URL that is shown to the model."""
-    return re.sub(r"(?<=://)[^/?#]*@", "", url)
+def split_userinfo(url: str) -> tuple[str, tuple[str, str] | None]:
+    """Separate the password from the URL, which ends up in logs and errors."""
+    parsed = httpx.URL(url)
+    auth = (parsed.username, parsed.password) if parsed.userinfo else None
+    return str(parsed.copy_with(userinfo=b"")), auth
 
 
 class PatchworkError(RuntimeError):
     def __init__(self, status: int, url: str, body: str):
-        url = without_userinfo(url)
         super().__init__(f"Patchwork API {status} for {url}: {body[:200]}")
         self.status = status
         self.url = url
@@ -41,6 +41,7 @@ class PatchworkClient:
         retries: int = 3,
         concurrency: int = 1,
     ) -> None:
+        base_url, auth = split_userinfo(base_url)
         self.base_url = base_url.rstrip("/")
         self.api_version = api_version
         self.api_root = f"{self.base_url}/api/{api_version}"
@@ -54,7 +55,9 @@ class PatchworkClient:
         }
         if token:
             headers["Authorization"] = f"Token {token}"
-        self._client = httpx.Client(timeout=timeout, headers=headers, follow_redirects=True)
+        self._client = httpx.Client(
+            timeout=timeout, headers=headers, auth=auth, follow_redirects=True
+        )
 
     def close(self) -> None:
         self._client.close()

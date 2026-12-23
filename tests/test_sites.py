@@ -48,7 +48,8 @@ def test_default_sites_are_kernel_and_ozlabs(monkeypatch):
 
 
 @respx.mock
-def test_password_in_a_site_url_is_used_but_not_shown(monkeypatch):
+def test_password_in_a_site_url_is_used_but_not_shown(monkeypatch, caplog):
+    caplog.set_level("DEBUG")
     monkeypatch.setenv("PATCHWORK_SITES", "p=https://bob:s3cret@p.example@1.3")
     assert "https://p.example" in server._instructions()
     assert "s3cret" not in server._instructions()
@@ -57,6 +58,8 @@ def test_password_in_a_site_url_is_used_but_not_shown(monkeypatch):
         server.get_patch(1)
     assert "https://p.example/api/1.3/patches/1/" in str(error.value)
     assert "s3cret" not in str(error.value)
+    assert "https://p.example/api/1.3/patches/1/" in caplog.text
+    assert "s3cret" not in caplog.text
     assert route.calls.last.request.headers["Authorization"].startswith("Basic ")
 
 

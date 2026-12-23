@@ -13,7 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from patchwork_mcp_server.client import PatchworkClient, PatchworkError, without_userinfo
+from patchwork_mcp_server.client import PatchworkClient, PatchworkError, split_userinfo
 
 # The first site is the default one.
 # The ozlabs proxy fails requests over 11 s: keep them small and one at a time.
@@ -70,7 +70,7 @@ def _site_config() -> dict[str, dict]:
 def _instructions() -> str:
     sites = _site_config()
     default = next(iter(sites))
-    known = ", ".join(f"'{n}' = {without_userinfo(c['base_url'])}" for n, c in sites.items())
+    known = ", ".join(f"'{n}' = {split_userinfo(c['base_url'])[0]}" for n, c in sites.items())
     return (
         "Read-only access to Patchwork, the patch tracker of kernel-style mailing lists. "
         f"Sites: {known}. Every tool takes `project`, which names the site and the mailing list "
