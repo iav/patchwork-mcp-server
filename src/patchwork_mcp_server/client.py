@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import threading
 import time
 from typing import Any
@@ -10,8 +11,14 @@ GATEWAY_ERRORS = (0, 502, 503, 504)
 MIN_PAGE = 5
 
 
+def without_userinfo(url: str) -> str:
+    """Drop 'user:password@' from a URL that is shown to the model."""
+    return re.sub(r"(?<=://)[^/?#]*@", "", url)
+
+
 class PatchworkError(RuntimeError):
     def __init__(self, status: int, url: str, body: str):
+        url = without_userinfo(url)
         super().__init__(f"Patchwork API {status} for {url}: {body[:200]}")
         self.status = status
         self.url = url

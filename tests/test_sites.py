@@ -47,6 +47,19 @@ def test_default_sites_are_kernel_and_ozlabs(monkeypatch):
     assert sites["ozlabs"].api_root == "https://patchwork.ozlabs.org/api/1.2"
 
 
+@respx.mock
+def test_password_in_a_site_url_is_used_but_not_shown(monkeypatch):
+    monkeypatch.setenv("PATCHWORK_SITES", "p=https://bob:s3cret@p.example@1.3")
+    assert "https://p.example" in server._instructions()
+    assert "s3cret" not in server._instructions()
+    route = respx.get(host="p.example").mock(return_value=Response(404))
+    with pytest.raises(PatchworkError) as error:
+        server.get_patch(1)
+    assert "https://p.example/api/1.3/patches/1/" in str(error.value)
+    assert "s3cret" not in str(error.value)
+    assert route.calls.last.request.headers["Authorization"].startswith("Basic ")
+
+
 @pytest.mark.parametrize(
     ("project", "site", "name"),
     [
