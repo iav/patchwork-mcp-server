@@ -191,6 +191,19 @@ def test_submissions_collects_states_of_all_copies():
 
 
 @respx.mock
+def test_sender_without_a_name_is_shown_by_address():
+    bot = {"name": None, "email": "bot@x.org"}
+    respx.get(f"{A}/patches/").mock(
+        return_value=Response(200, json=[patch(1, "linux-pci", submitter=bot)])
+    )
+    respx.get("https://a.example/api/patches/1/comments/").mock(
+        return_value=Response(200, json=[{"content": "ok", "submitter": bot}])
+    )
+    assert server.search_patches(project="a")[0]["submitter"] == "bot@x.org"
+    assert server.get_comments("patch", 1, project="a")[0]["submitter"] == "bot@x.org"
+
+
+@respx.mock
 def test_series_comments_cover_every_mail_of_the_series():
     respx.get(f"{A}/series/70/").mock(
         return_value=Response(

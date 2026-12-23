@@ -163,6 +163,12 @@ def _address(site: str, item: dict) -> str | None:
     return f"{site}/{name}" if name and len(_get_sites()) > 1 else name
 
 
+def _author(item: dict) -> str | None:
+    """Name, or the address of a sender without one, as Patchwork itself shows it."""
+    person = item.get("submitter") or {}
+    return person.get("name") or person.get("email")
+
+
 def _check_project(target: Target) -> None:
     if target.project and not target.client.has_project(target.project):
         raise ValueError(
@@ -237,7 +243,7 @@ def _compact_patch(site: str, p: dict) -> dict:
         "series_ids": [s["id"] for s in p.get("series") or []],
         "msgid": p["msgid"],
         "date": _utc(p["date"]),
-        "submitter": p.get("submitter", {}).get("name"),
+        "submitter": _author(p),
     }
 
 
@@ -252,7 +258,7 @@ def _compact_cover(site: str, c: dict) -> dict:
         "project": _address(site, c),
         "msgid": c["msgid"],
         "date": _utc(c["date"]),
-        "submitter": c.get("submitter", {}).get("name"),
+        "submitter": _author(c),
     }
 
 
@@ -263,7 +269,7 @@ def _full_patch(site: str, p: dict) -> dict:
         "state": p["state"],
         "archived": p["archived"],
         "delegate": (p.get("delegate") or {}).get("username"),
-        "submitter": p.get("submitter", {}).get("name"),
+        "submitter": _author(p),
         "submitter_id": p.get("submitter", {}).get("id"),
         "submitter_email": p.get("submitter", {}).get("email"),
         "project": _address(site, p),
@@ -389,7 +395,7 @@ def get_series(series_id: int, project: IdProject = None) -> dict:
         "date": _utc(s.get("date")),
         "received": f"{s.get('received_total')}/{s.get('total')}",
         "project": _address(site, s),
-        "submitter": (s.get("submitter") or {}).get("name"),
+        "submitter": _author(s),
         "web_url": s.get("web_url"),
         "mbox_url": s.get("mbox"),
         "cover_letter": (
@@ -477,7 +483,7 @@ def get_comments(
             lines = (c.get("content") or "").splitlines()
             row = {
                 "date": _utc(c.get("date")),
-                "submitter": (c.get("submitter") or {}).get("name"),
+                "submitter": _author(c),
                 "email": (c.get("submitter") or {}).get("email"),
                 "msgid": c.get("msgid"),
                 "preview": "\n".join(lines[: max(preview_lines, 0)]),
